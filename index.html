@@ -1520,7 +1520,7 @@ function openNativeDownload(dlUrl, fileName) {
   var u = dlUrl;
   if (u.indexOf(WORKER_BASE) === 0) u += (u.indexOf("?") !== -1 ? "&" : "?") + "dl=1&fn=" + encodeURIComponent(fileName);
   var a = document.createElement("a");
-  a.href = u; a.download = fileName; a.target = "_blank"; a.rel = "noopener";
+  a.href = u; a.download = fileName; a.rel = "noopener";
   a.style.display = "none";
   document.body.appendChild(a);
   a.click();
@@ -1638,7 +1638,16 @@ function processDownloadQueue() {
 
   function doBrowserDownload(dlUrl) {
     var item = nextItem;
-    if (bgSupported() && !item.noBg) { doBgDownload(item, dlUrl); return; }
+    if (!item.inApp) {
+      // hand the file to Chrome's own download manager: shows in Chrome Downloads, keeps going with the tab closed, resumes by itself
+      openNativeDownload(dlUrl, item.fileName);
+      item.status = "done"; item.progress = 100; item.errorMsg = ""; item.retry = false; item.handedOff = true;
+      item.message = "Sent to your browser's Downloads - check the Downloads list in Chrome";
+      renderDownloadList(); updateDownloadBadge();
+      showToast("Download started - find it in your browser's Downloads", "success");
+      isProcessingQueue = false; processDownloadQueue();
+      return;
+    }
     var st = activeDl[item.id] = { ctl: null, paused: false, cancelled: false, wake: null };
     var attempt = 0, lastPaint = 0, MAX_AUTO = 6;
     item.status = "downloading"; item.errorMsg = "";
