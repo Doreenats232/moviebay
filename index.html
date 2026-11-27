@@ -381,7 +381,7 @@ input{outline:none;font-family:inherit}
   <div id="searchBar">
     <div class="search-wrap">
       <span class="search-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg></span>
-      <input id="searchInput" type="text" aria-label="Search movies, series and VJs" enterkeyhint="search" placeholder="Search movies, series, VJ..." oninput="onSearchInput(this.value)" onkeydown="if(event.key==='Enter')onSearchSubmit(this.value)" autocomplete="off">
+      <input id="searchInput" type="text" aria-label="Search movies, series and VJs" enterkeyhint="search" placeholder="Search movies, series, VJ..." onfocus="if(!this.value)showSearchStart()" onblur="setTimeout(hideSuggestions,250)" oninput="onSearchInput(this.value)" onkeydown="if(event.key==='Enter')onSearchSubmit(this.value)" autocomplete="off">
     </div>
     <div id="searchSuggestions"></div>
   </div>
@@ -2092,9 +2092,37 @@ function toggleSearch() {
 }
 function hideSuggestions() { document.getElementById("searchSuggestions").className = ""; }
 
+// ---- search history + random pick (shown when the search box is empty) ----
+var SEARCH_HIST_KEY = "os_search_hist";
+function getSearchHist() { try { var a = JSON.parse(localStorage.getItem(SEARCH_HIST_KEY) || "[]"); return Array.isArray(a) ? a.slice(0, 8) : []; } catch (e) { return []; } }
+function addSearchHist(q) {
+  q = (q || "").trim(); if (q.length < 2) return;
+  var a = getSearchHist().filter(function(x) { return String(x).toLowerCase() !== q.toLowerCase(); });
+  a.unshift(q);
+  try { localStorage.setItem(SEARCH_HIST_KEY, JSON.stringify(a.slice(0, 8))); } catch (e) {}
+}
+function clearSearchHist() { try { localStorage.removeItem(SEARCH_HIST_KEY); } catch (e) {} showSearchStart(); }
+function runHistSearch(q) { document.getElementById("searchInput").value = q; onSearchSubmit(q); }
+function randomPick() {
+  var pool = (typeof globalAllItems !== "undefined" && globalAllItems) ? globalAllItems : [];
+  if (!pool.length) { showToast("Catalog is still loading, try again in a moment", "info"); return; }
+  var it = pool[Math.floor(Math.random() * pool.length)];
+  hideSuggestions();
+  openDetail(it.type || "movie", it.id);
+}
+function showSearchStart() {
+  var c = document.getElementById("searchSuggestions");
+  var hist = getSearchHist();
+  var h = '<div class="suggestion-item" role="button" tabindex="0" onclick="randomPick()"><div class="suggestion-name">Random pick - surprise me</div></div>';
+  hist.forEach(function(q) { h += '<div class="suggestion-item" role="button" tabindex="0" onclick="runHistSearch(\'' + escJs(q) + '\')"><div class="suggestion-name"><span style="color:var(--text-3)">Recent</span> &middot; ' + esc(q) + '</div></div>'; });
+  if (hist.length) h += '<div class="suggestion-all" role="button" tabindex="0" onclick="clearSearchHist()">Clear search history</div>';
+  c.innerHTML = h; c.className = "show";
+}
+
 function onSearchInput(query) {
   if (searchTimeout) clearTimeout(searchTimeout);
-  if (!query || query.length < 2) { hideSuggestions(); return; }
+  if (!query) { showSearchStart(); return; }
+  if (query.length < 2) { hideSuggestions(); return; }
   searchTimeout = setTimeout(function() {
     var matches = fuzzySearch(globalAllItems, query, 8);
     if (matches.length > 0) {
@@ -2143,6 +2171,7 @@ function renderSuggestions(matches, query) {
 
 function onSearchSubmit(query) {
   if (!query || query.length < 2) return;
+  addSearchHist(query);
   hideSuggestions();
   showStatus("Searching...");
   var localResults = fuzzySearch(globalAllItems, query, 50);
