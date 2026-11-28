@@ -3184,19 +3184,26 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
   var smartDropped = false;
   var curUrl = streamUrl;
   var retries = 0;
-  var MAX_RETRIES = 3;
+  var MAX_RETRIES = 8;
   var lastGood = resumeAt || 0;   // last position that really played (currentTime resets to 0 while the source reloads)
   function bestTime() { var c = video.currentTime || 0; return c > 0.5 ? c : lastGood; }
   function onTimeUpdate() { if (!video.seeking && video.readyState >= 2 && video.currentTime > 0.5) lastGood = video.currentTime; }
 
   function reloadAt(url, t, delay) {
     if (isFinite(video.duration) && video.duration > 5 && t > video.duration - 1) t = Math.max(0, video.duration - 2);
+    var resume = !video.paused || !!video.error || video.readyState < 3;
     video.pause();
     video.removeAttribute("src");
     video.load();
     setTimeout(function() {
       video.src = url;
       video.load();
+      if (resume) {
+        video.addEventListener("canplay", function cp() {
+          video.removeEventListener("canplay", cp);
+          if (video.paused) video.play().catch(function() { showStatus("Tap play to continue", "warning"); });
+        });
+      }
       if (t > 0) {
         video.addEventListener("loadedmetadata", function m() {
           video.removeEventListener("loadedmetadata", m);
@@ -3217,6 +3224,30 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
       }
     }, 10000);
   }
+
+  // stall watchdog: some network drops never raise an error, the picture just freezes
+  var wdPos = -1, wdAt = Date.now();
+  var wdTimer = setInterval(function() {
+    if (video.paused || video.ended || video.seeking || document.visibilityState !== "visible") { wdPos = -1; wdAt = Date.now(); return; }
+    var c = video.currentTime;
+    if (c !== wdPos) { wdPos = c; wdAt = Date.now(); return; }
+    if (Date.now() - wdAt > 12000 && retries < MAX_RETRIES && navigator.onLine !== false) {
+      wdAt = Date.now(); retries++;
+      showStatus("Stream stalled, reconnecting...", "warning");
+      reloadAt(curUrl, bestTime(), 300);
+    }
+  }, 3000);
+  function onNetChange() {
+    // phone switched network (wifi <-> data, VPN reconnect): the open stream is dead even if nothing reports it
+    setTimeout(function() {
+      if (!video.paused && !video.ended && (video.readyState < 3 || video.error)) {
+        retries = 0; showStatus("Network changed, reconnecting...", "warning");
+        reloadAt(curUrl, bestTime(), 500);
+      }
+    }, 2500);
+  }
+  var netConn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (netConn && netConn.addEventListener) netConn.addEventListener("change", onNetChange);
 
   function onOnline() {
     if (video.error || (video.readyState < 3 && !video.paused)) {
@@ -3278,7 +3309,7 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
     if (retries < MAX_RETRIES) {
       retries++;
       showStatus("Connection hiccup, retrying (" + retries + "/" + MAX_RETRIES + ")...", "warning");
-      reloadAt(curUrl, t, 1000 * Math.pow(2, retries - 1));
+      reloadAt(curUrl, t, Math.min(8000, 1000 * Math.pow(2, retries - 1)));
       return;
     }
     if (smartUrl && !smartDropped && origUrl && origUrl !== smartUrl) {
@@ -3325,6 +3356,8 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
     video.removeEventListener("timeupdate", onTimeUpdate);
     video.removeEventListener("waiting", onWaiting);
     window.removeEventListener("online", onOnline);
+    clearInterval(wdTimer);
+    if (netConn && netConn.removeEventListener) netConn.removeEventListener("change", onNetChange);
     if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
     video.removeEventListener("playing", onPlaying);
     video.removeEventListener("error", onError);
