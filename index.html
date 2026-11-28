@@ -3127,10 +3127,31 @@ function getResumePoint() {
   return 0;
 }
 
+// plays through /play, which re-mints the IP-bound link on every Range request (seeking + rebuffering keep working)
+function buildSmartPlayUrl(rawUrl) {
+  try {
+    if (!rawUrl || rawUrl.indexOf(".m3u8") !== -1 || rawUrl.indexOf("/stream/hls/") !== -1) return null;
+    if (rawUrl.indexOf("s-u.in") === -1 || !currentDetail) return null;
+    var st = currentStreams && currentStreams[currentSelectedStream];
+    if (!st || st.url !== rawUrl) return null;
+    var api;
+    if (currentEpisodeIndex >= 0 && currentEpisodeIndex < allEpisodes.length) {
+      var ep = allEpisodes[currentEpisodeIndex];
+      api = API_BASE + "/stream/series/" + currentDetail.id + ":" + ep.season + ":" + ep.number + ".json";
+    } else {
+      api = API_BASE + "/stream/" + (currentDetail.type || "movie") + "/" + currentDetail.id + ".json";
+    }
+    var vj = (vjGroups.length > 0 && vjGroups[selectedVJIndex]) ? vjGroups[selectedVJIndex].name : "";
+    return WORKER_BASE + "/play?api=" + encodeURIComponent(api) + "&sig=" + encodeURIComponent(String(st.name || st.title || "")) + "&vj=" + encodeURIComponent(vj || "") + "&name=video.mp4";
+  } catch (e) { return null; }
+}
+
 function startPlayback(rawStreamUrl, fallbackUrl) {
   var video = document.getElementById("videoPlayer");
   pcReset();
-  var streamUrl = resolveStreamUrl(rawStreamUrl);
+  var origUrl = resolveStreamUrl(rawStreamUrl);
+  var smartUrl = buildSmartPlayUrl(rawStreamUrl);
+  var streamUrl = smartUrl || origUrl;
   var resolvedFallback = fallbackUrl ? resolveStreamUrl(fallbackUrl) : null;
 
   console.log("[Omega] Raw:", rawStreamUrl ? rawStreamUrl.substring(0, 100) : "null");
@@ -3160,11 +3181,16 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
   var waitTimer = null;
   var recoverTime = 0;
   var fallbackUsed = false;
+  var smartDropped = false;
   var curUrl = streamUrl;
   var retries = 0;
   var MAX_RETRIES = 3;
+  var lastGood = resumeAt || 0;   // last position that really played (currentTime resets to 0 while the source reloads)
+  function bestTime() { var c = video.currentTime || 0; return c > 0.5 ? c : lastGood; }
+  function onTimeUpdate() { if (!video.seeking && video.readyState >= 2 && video.currentTime > 0.5) lastGood = video.currentTime; }
 
   function reloadAt(url, t, delay) {
+    if (isFinite(video.duration) && video.duration > 5 && t > video.duration - 1) t = Math.max(0, video.duration - 2);
     video.pause();
     video.removeAttribute("src");
     video.load();
@@ -3187,7 +3213,7 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
       if (!video.paused && video.readyState < 3 && retries < MAX_RETRIES && navigator.onLine !== false) {
         retries++;
         showStatus("Stream stalled, reconnecting...", "warning");
-        reloadAt(curUrl, video.currentTime || 0, 300);
+        reloadAt(curUrl, bestTime(), 300);
       }
     }, 10000);
   }
@@ -3196,29 +3222,26 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
     if (video.error || (video.readyState < 3 && !video.paused)) {
       showStatus("Back online, resuming...");
       retries = 0;
-      reloadAt(curUrl, video.currentTime || recoverTime || 0, 300);
+      reloadAt(curUrl, bestTime(), 300);
     }
   }
 
   function onSeeking() {
     recoverTime = video.currentTime;
     if (stallTimer) clearTimeout(stallTimer);
+    // only recover a seek that is genuinely stuck (never when paused, ended or already playing)
     stallTimer = setTimeout(function() {
-      if (video.paused || video.readyState < 3) {
-        var t = recoverTime;
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
-        setTimeout(function() {
-          video.src = curUrl;
-          video.addEventListener("loadedmetadata", function onMeta() {
-            video.removeEventListener("loadedmetadata", onMeta);
-            video.currentTime = t;
-            video.play();
-          });
-        }, 100);
+      if (video.seeking && video.readyState < 3 && !video.ended && retries < MAX_RETRIES && navigator.onLine !== false) {
+        retries++;
+        showStatus("Seek is taking long, reconnecting...", "warning");
+        reloadAt(curUrl, recoverTime, 300);
       }
-    }, 4000);
+    }, 12000);
+  }
+
+  function onSeeked() {
+    if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+    if (video.currentTime > 0.5) lastGood = video.currentTime;
   }
 
   function onPlaying() {
@@ -3240,9 +3263,16 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
       }
     }
     if (err && err.code === 1) return;
-    var t = video.currentTime || recoverTime || 0;
+    var t = bestTime();
+    if (isFinite(video.duration) && video.duration > 5 && t >= video.duration - 3) { return; } // error at the very end: treat as finished
     if (navigator.onLine === false) {
       showStatus("You're offline - will resume when you're back online", "warning");
+      return;
+    }
+    if (smartUrl && !smartDropped && curUrl === smartUrl && err && err.code === 4 && !(bestTime() > 5)) {
+      // /play not available (worker not redeployed yet): go straight to the old route
+      smartDropped = true; retries = 0; curUrl = origUrl;
+      reloadAt(curUrl, t, 100);
       return;
     }
     if (retries < MAX_RETRIES) {
@@ -3251,7 +3281,15 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
       reloadAt(curUrl, t, 1000 * Math.pow(2, retries - 1));
       return;
     }
-    if (resolvedFallback && !fallbackUsed && resolvedFallback !== streamUrl) {
+    if (smartUrl && !smartDropped && origUrl && origUrl !== smartUrl) {
+      smartDropped = true;
+      retries = 0;
+      curUrl = origUrl;
+      showStatus("Switching stream route...");
+      reloadAt(curUrl, t, 100);
+      return;
+    }
+    if (resolvedFallback && !fallbackUsed && resolvedFallback !== curUrl) {
       fallbackUsed = true;
       retries = 0;
       curUrl = resolvedFallback;
@@ -3273,6 +3311,8 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
   }
 
   video.addEventListener("seeking", onSeeking);
+  video.addEventListener("seeked", onSeeked);
+  video.addEventListener("timeupdate", onTimeUpdate);
   video.addEventListener("waiting", onWaiting);
   window.addEventListener("online", onOnline);
   video.addEventListener("playing", onPlaying);
@@ -3281,6 +3321,8 @@ function startPlayback(rawStreamUrl, fallbackUrl) {
 
   video._stallCleanup = function() {
     video.removeEventListener("seeking", onSeeking);
+    video.removeEventListener("seeked", onSeeked);
+    video.removeEventListener("timeupdate", onTimeUpdate);
     video.removeEventListener("waiting", onWaiting);
     window.removeEventListener("online", onOnline);
     if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; }
@@ -3322,7 +3364,11 @@ var libTab = "list";
 
 function navSetActive(name) {
   var items = document.querySelectorAll("#bottomNav .nav-item");
-  for (var i = 0; i < items.length; i++) items[i].classList.toggle("active", items[i].getAttribute("data-nav") === name); if (items[i].getAttribute("data-nav") === name) items[i].setAttribute("aria-current", "page"); else items[i].removeAttribute("aria-current");
+  for (var i = 0; i < items.length; i++) {
+    var on = items[i].getAttribute("data-nav") === name;
+    items[i].classList.toggle("active", on);
+    if (on) items[i].setAttribute("aria-current", "page"); else items[i].removeAttribute("aria-current");
+  }
 }
 
 function navHome() {

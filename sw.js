@@ -3,7 +3,7 @@
 // - API JSON via the proxy: network first, cached copy if offline
 // - Posters: cache first, capped
 // - Video / range requests: never touched
-var VERSION = "v3";
+var VERSION = "v4";
 var SHELL = "os-shell-" + VERSION;
 var API = "os-api-" + VERSION;
 var IMG = "os-img-" + VERSION;
@@ -41,7 +41,7 @@ self.addEventListener("fetch", function(e) {
   var url = new URL(req.url);
 
   // never cache video streams / downloads
-  if (url.pathname.indexOf("/video") !== -1 || /\/(dl|download)\/?$/.test(url.pathname) || /\.(mp4|m3u8|ts|mkv|webm)(\?|$)/i.test(url.pathname)) return;
+  if (url.pathname.indexOf("/video") !== -1 || /\/(dl|download|play)\/?$/.test(url.pathname) || /\.(mp4|m3u8|ts|mkv|webm)(\?|$)/i.test(url.pathname)) return;
 
   // app shell (same origin): cache first, update in background
   if (url.origin === self.location.origin) {

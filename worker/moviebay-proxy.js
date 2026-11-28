@@ -36,6 +36,11 @@ export default {
       return handleSmartDownload(request);
     }
 
+    // Smart playback: same as /dl but inline + Range-friendly, re-mints the link on every request
+    if (path === '/play' || path === '/play/') {
+      return handleSmartDownload(request, true);
+    }
+
     // JSON API proxy
     return handleApi(request);
   }
@@ -204,7 +209,7 @@ function pickStream(streams, vj, sig) {
   return usable[0];
 }
 
-async function handleSmartDownload(request) {
+async function handleSmartDownload(request, inline) {
   const url = new URL(request.url);
   const api = url.searchParams.get('api');
   const vj = (url.searchParams.get('vj') || '').trim().toLowerCase();
@@ -247,7 +252,7 @@ async function handleSmartDownload(request) {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Expose-Headers': 'Content-Length, Content-Disposition, Content-Range, Accept-Ranges, ETag',
           'Content-Type': resp.headers.get('Content-Type') || 'video/mp4',
-          'Content-Disposition': 'attachment; filename="' + safeName + '"',
+          'Content-Disposition': (inline ? 'inline' : 'attachment') + '; filename="' + safeName + '"',
           'Accept-Ranges': 'bytes',
           'ETag': '"' + fnv(api + '|' + vj + '|' + sig + '|' + total) + '"',
         });
